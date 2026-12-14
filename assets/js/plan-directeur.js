@@ -157,11 +157,17 @@
 
   // ── Synchronisation avec le serveur ────────────────────────────────────────
 
+  // Une erreur réseau ou un 502/503/504 : soit l'appareil est hors ligne, soit le
+  // serveur (offre gratuite de Render) sort de veille, ce qui prend jusqu'à une minute.
   function estHorsLigne(err) {
-    return !err || err.statut === undefined;
+    return !err || err.statut === undefined || [502, 503, 504].indexOf(err.statut) !== -1;
   }
 
-  function synchroniser(copie, utilisateur) {
+  function appareilEnLigne() {
+    return !('onLine' in navigator) || navigator.onLine !== false;
+  }
+
+  function synchroniser(copie, utilisateur, serveurDejaAttendu) {
     statut('Vérification…', 'neutre');
 
     return API.get('/api/plan-directeur/version')
@@ -191,6 +197,29 @@
             afficherEcran('Accès au plan retiré',
               'Votre compte n’a pas (ou plus) le droit de lire le plan directeur. '
               + 'La copie de cet appareil a été effacée.', '');
+          });
+        }
+        // Le serveur dort : on attend son réveil puis on réessaie une fois, au lieu
+        // d'annoncer à tort « Connexion internet nécessaire ».
+        if (estHorsLigne(err) && !serveurDejaAttendu && appareilEnLigne()
+          && typeof API.attendreServeur === 'function') {
+          statut('Réveil du serveur…', 'attente');
+          if (!copieAffichee) {
+            afficherEcran('Réveil du serveur',
+              'Le serveur EnviroCleans sort de veille. Cela peut prendre jusqu’à une minute, '
+              + 'le plan s’affichera tout seul.', '');
+          }
+          return API.attendreServeur({
+            surAttente: function (secondes) { statut('Réveil du serveur… ' + secondes + ' s', 'attente'); },
+          }).then(function (pret) {
+            if (pret) return synchroniser(copie, utilisateur, true);
+            statut('Serveur injoignable', 'alerte');
+            if (!copieAffichee) {
+              afficherEcran('Le serveur ne répond pas',
+                'Le serveur EnviroCleans n’a pas répondu après une minute et demie. '
+                + 'Rechargez la page dans quelques instants.', '');
+            }
+            return null;
           });
         }
         if (estHorsLigne(err)) {

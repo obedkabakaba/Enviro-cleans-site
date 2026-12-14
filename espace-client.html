@@ -191,7 +191,7 @@
     @keyframes spin{to{transform:rotate(360deg);}}
   </style>
   <script src="assets/js/theme-init.js"></script>
-  <script src="assets/js/enviro-api.js?v=session-role-20260821"></script>
+  <script src="assets/js/enviro-api.js?v=reveil-20261214"></script>
   <link rel="stylesheet" href="assets/css/site-refresh.css"/>
 </head>
 <body>
@@ -242,7 +242,7 @@
     <div class="form-group">
       <label>Email ou téléphone</label>
       <div class="input-wrap">
-        <input type="text" id="identifiant" placeholder="Entrez votre email ou téléphone" autocomplete="off"/>
+        <input type="text" id="identifiant" placeholder="Entrez votre email ou téléphone" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false"/>
       </div>
     </div>
     <div class="error-msg" id="loginError" style="font-size:12.5px;color:#ff6b6b;margin:-12px 0 16px;display:none;"></div>
@@ -416,17 +416,44 @@
     btn.disabled = true;
     btn.textContent = 'Connexion...';
 
+    const envoyerConnexion = () => EnviroAPI.appelPublic('/api/auth/login', {
+      method: 'POST',
+      body: { identifiant, mot_de_passe },
+      // Évite le preflight CORS, mal géré ou mis en cache par certains téléviseurs.
+      formulaire: true,
+      delaiMs: 30000
+    });
+
+    // Le serveur gratuit de Render s'endort après 15 minutes sans visite et met jusqu'à
+    // une minute à redémarrer. Les tentatives rapides d'appelPublic ne couvrent que
+    // 3 secondes : on attend donc explicitement son réveil, puis on renvoie la connexion.
     let resultat;
+    let echecReseau = null;
     try {
-      resultat = await EnviroAPI.appelPublic('/api/auth/login', {
-        method: 'POST',
-        body: { identifiant, mot_de_passe },
-        // Évite le preflight CORS, mal géré ou mis en cache par certains téléviseurs.
-        formulaire: true
-      });
+      resultat = await envoyerConnexion();
     } catch (err) {
-      console.error('Erreur de connexion à l\'API:', err);
-      errorBox.textContent = 'Le serveur reste inaccessible après plusieurs tentatives. Vérifiez votre connexion puis réessayez.';
+      echecReseau = err;
+    }
+
+    if(echecReseau || (resultat && [502, 503, 504].indexOf(resultat.status) !== -1)){
+      btn.textContent = 'Réveil du serveur...';
+      const pret = await EnviroAPI.attendreServeur({
+        surAttente: (secondes) => { btn.textContent = 'Réveil du serveur... ' + secondes + ' s'; }
+      });
+      if(pret){
+        btn.textContent = 'Connexion...';
+        echecReseau = null;
+        try {
+          resultat = await envoyerConnexion();
+        } catch (err) {
+          echecReseau = err;
+        }
+      }
+    }
+
+    if(echecReseau){
+      console.error('Erreur de connexion à l\'API:', echecReseau);
+      errorBox.textContent = 'Le serveur ne répond pas, même après une minute et demie d\'attente. Vérifiez votre connexion internet puis réessayez.';
       errorBox.style.display = 'block';
       btn.disabled = false;
       btn.textContent = originalText;
@@ -436,7 +463,7 @@
     const data = resultat.data || {};
     if(!resultat.ok){
       if([502, 503, 504].indexOf(resultat.status) !== -1){
-        errorBox.textContent = 'Le serveur démarre encore. Patientez quelques secondes puis réessayez.';
+        errorBox.textContent = 'Le serveur ne répond pas encore, même après une minute et demie d\'attente. Réessayez dans un instant.';
       } else {
         errorBox.textContent = data.message || 'Identifiant ou mot de passe incorrect.';
       }

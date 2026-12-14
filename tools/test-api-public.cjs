@@ -159,7 +159,43 @@ async function principal() {
     console.log('  ok   un échec permanent est borné et correctement classé');
   }
 
-  console.log('\n  6 tests du transport public passent.\n');
+  {
+    // Réveil Render : la page « Application loading » (sans CORS) échoue comme une erreur
+    // réseau pendant plusieurs sondages, puis /api/health répond.
+    const reveil = new TypeError('Failed to fetch');
+    const { api, appels } = chargerFetch([
+      reveil, reveil, reveil, reveil,
+      reponse(503, '<title>Application loading</title>', 'text/html'),
+      reponse(200, '{"status":"ok"}'),
+    ]);
+    const progression = [];
+    const pret = await api.attendreServeur({ surAttente: (s) => progression.push(s) });
+    assert.equal(pret, true);
+    assert.equal(appels.length, 6, 'il faut sonder jusqu’au réveil');
+    assert.ok(appels.every((a) => a.url.endsWith('/api/health')));
+    assert.equal(progression.length, 5);
+    assert.ok(progression[4] > progression[0], 'la progression doit avancer');
+    console.log('  ok   attendreServeur patiente pendant le réveil de Render');
+  }
+
+  {
+    const { api, appels } = chargerFetch([new TypeError('Failed to fetch')]);
+    const pret = await api.attendreServeur({ delaiMaxMs: 20000 });
+    assert.equal(pret, false, 'au-delà du délai, l’attente doit s’arrêter');
+    assert.ok(appels.length >= 4 && appels.length <= 10, `sondages bornés (${appels.length})`);
+    console.log('  ok   attendreServeur s’arrête au délai maximal');
+  }
+
+  {
+    const { api } = chargerFetch([reponse(200, '{}')]);
+    assert.equal(api.estReveilEnCours(503), true);
+    assert.equal(api.estReveilEnCours(401), false);
+    assert.equal(api.estReveilEnCours({ code: 'RESEAU_INDISPONIBLE' }), true);
+    assert.equal(api.estReveilEnCours({ statut: 403 }), false);
+    console.log('  ok   estReveilEnCours distingue le réveil des refus métier');
+  }
+
+  console.log('\n  9 tests du transport public passent.\n');
 }
 
 principal().catch((err) => {

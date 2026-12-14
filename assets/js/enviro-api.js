@@ -181,6 +181,27 @@
   }
 
   /**
+   * fetch avec délai maximal. Pendant le réveil de Render, une requête peut rester
+   * suspendue longtemps sans réponse : sans délai, le bouton restait bloqué sur
+   * « Connexion... ». Les navigateurs sans AbortController gardent le fetch simple.
+   */
+  function fetchAvecDelai(url, init, delaiMs) {
+    if (!delaiMs || typeof global.AbortController !== 'function') {
+      return fetch(url, init);
+    }
+    var controleur = new global.AbortController();
+    var minuteur = global.setTimeout(function () { controleur.abort(); }, delaiMs);
+    init.signal = controleur.signal;
+    return fetch(url, init).then(function (reponse) {
+      global.clearTimeout(minuteur);
+      return reponse;
+    }, function (erreur) {
+      global.clearTimeout(minuteur);
+      throw erreur;
+    });
+  }
+
+  /**
    * Appel public tolérant au réveil de Render.
    *
    * Une connexion peut arriver pendant que l'instance gratuite redémarre. Les erreurs
@@ -209,11 +230,11 @@
     }
 
     function tenter(numero) {
-      return fetch(BASE_URL + chemin, {
+      return fetchAvecDelai(BASE_URL + chemin, {
         method: options.method || 'GET',
         headers: entetes,
         body: corps,
-      })
+      }, options.delaiMs)
         .then(lireReponsePublique)
         .then(function (resultat) {
           var transitoire = [502, 503, 504].indexOf(resultat.status) !== -1;
@@ -238,9 +259,56 @@
 
   /** Réveille l'API en arrière-plan dès l'ouverture de la page de connexion. */
   function reveiller() {
-    return appelPublic('/api/health', { nombreTentatives: 2 })
+    return appelPublic('/api/health', { nombreTentatives: 2, delaiMs: 20000 })
       .then(function (resultat) { return resultat.ok; })
       .catch(function () { return false; });
+  }
+
+  /**
+   * Attend que l'API sorte de veille, jusqu'à `delaiMaxMs` (90 s par défaut).
+   *
+   * Sur l'offre gratuite de Render, le service s'endort après 15 minutes sans visite
+   * et met souvent 30 à 60 secondes à redémarrer. Pendant ce temps, Render renvoie
+   * une page « Application loading » (503, sans en-têtes CORS) que le navigateur
+   * présente comme une erreur réseau. Les trois tentatives d'`appelPublic` ne
+   * couvrent que 3 secondes : la connexion échouait donc à chaque réveil.
+   *
+   * `surAttente(secondes)` est appelé entre deux sondages pour afficher la progression.
+   * Résout `true` dès que /api/health répond, `false` si le délai est dépassé.
+   */
+  function attendreServeur(options) {
+    options = options || {};
+    var delaiMax = options.delaiMaxMs || 90000;
+    var attendu = 0;
+
+    function sonder(numero) {
+      return appelPublic('/api/health', { nombreTentatives: 1, delaiMs: 15000 })
+        .then(function (resultat) { return resultat.ok; })
+        .catch(function () { return false; })
+        .then(function (pret) {
+          if (pret) return true;
+          if (attendu >= delaiMax) return false;
+          var pause = Math.min(2000 + numero * 1000, 5000, delaiMax - attendu);
+          attendu += pause;
+          if (typeof options.surAttente === 'function') {
+            try { options.surAttente(Math.round(attendu / 1000)); } catch (e) { /* affichage seulement */ }
+          }
+          return attendre(pause).then(function () { return sonder(numero + 1); });
+        });
+    }
+
+    return sonder(1);
+  }
+
+  /** Vrai pour une erreur ou un statut qui signale un serveur pas encore réveillé. */
+  function estReveilEnCours(erreurOuStatut) {
+    if (typeof erreurOuStatut === 'number') {
+      return [502, 503, 504].indexOf(erreurOuStatut) !== -1;
+    }
+    return !erreurOuStatut
+      || erreurOuStatut.code === 'RESEAU_INDISPONIBLE'
+      || erreurOuStatut.statut === undefined
+      || [502, 503, 504].indexOf(erreurOuStatut.statut) !== -1;
   }
 
   /**
@@ -317,7 +385,11 @@
     var typeContenu = reponse.headers.get('content-type') || '';
 
     if (typeContenu.indexOf('application/json') === -1) {
-      if (!reponse.ok) throw new Error('Erreur ' + reponse.status);
+      if (!reponse.ok) {
+        var erreurBrute = new Error('Erreur ' + reponse.status);
+        erreurBrute.statut = reponse.status;
+        throw erreurBrute;
+      }
       return reponse.text();
     }
 
@@ -347,6 +419,8 @@
     appel: appel,
     appelPublic: appelPublic,
     reveiller: reveiller,
+    attendreServeur: attendreServeur,
+    estReveilEnCours: estReveilEnCours,
     get: function (chemin) { return appel(chemin); },
     post: function (chemin, body) { return appel(chemin, { method: 'POST', body: body }); },
     put: function (chemin, body) { return appel(chemin, { method: 'PUT', body: body }); },
